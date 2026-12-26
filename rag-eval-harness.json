@@ -3,6 +3,54 @@
   "nodes": [
     {
       "parameters": {
+        "content": "## Plug-and-Play n8n RAG Evaluation Harness\nTest and score **any** RAG pipeline (n8n, FastAPI, LangGraph, Pinecone, pgvector) without hardcoding a vector DB.\n\n**Quick Start:**\n1. Set your **OpenRouter API** credential on `LLM Judge` (or swap for OpenAI/Claude/Gemini).\n2. Point `Call RAG Endpoint` to your endpoint: `POST { \"id\", \"question\" }` → `{ \"answer\" }`.\n3. Click **Execute workflow**, upload `golden_dataset.json`, and inspect `Final Scorecard`.",
+        "height": 180,
+        "width": 860,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-620, -240],
+      "name": "Note: Overview"
+    },
+    {
+      "parameters": {
+        "content": "### 1. Load & Parse Golden Dataset\nUpload a `.json` array of test cases via the form trigger (no code editing required). `Extract from File` parses the JSON and `Parse Dataset Rows` splits it into individual items.\n\nInclude both **answerable** Q&A pairs and **unanswerable trap** cases (`\"unanswerable\": true`) to catch hallucinations.",
+        "height": 340,
+        "width": 660,
+        "color": 1
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-620, -20],
+      "name": "Note: Stage 1 - Dataset"
+    },
+    {
+      "parameters": {
+        "content": "### 2. Plug-and-Play RAG Loop\nProcesses **1 question at a time** (`batchSize = 1`) to avoid LLM rate limits.\n\nReplace the URL in `Call RAG Endpoint` with **any** RAG webhook/API that accepts `{ \"id\", \"question\" }` and returns `{ \"answer\" }`.",
+        "height": 420,
+        "width": 460,
+        "color": 2
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [56, -20],
+      "name": "Note: Stage 2 - RAG Socket"
+    },
+    {
+      "parameters": {
+        "content": "### 3. Two-Layer Grading & Scorecard\n- **Deterministic Grader (fast, free):** Keyword hit rate (normalized), citation alias matching (`expected_sources[]`), and multilingual refusal check (EN / Hinglish / HI).\n- **LLM Judge:** Grades `correctness` & `grounded` (0/1) against `reference_facts`.\n- **Final Scorecard:** Aggregates overall % metrics, `PASS`/`FAIL` verdict, and `failed_cases[]`.",
+        "height": 340,
+        "width": 840,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [530, -20],
+      "name": "Note: Stage 3 - Grading"
+    },
+    {
+      "parameters": {
         "formTitle": "Upload Golden Dataset",
         "formFields": {
           "values": [
@@ -62,7 +110,7 @@
       },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
-      "position": [320, 208],
+      "position": [320, 224],
       "name": "Call RAG Endpoint"
     },
     {
@@ -72,7 +120,7 @@
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [320, 16],
+      "position": [560, 144],
       "name": "Deterministic Grader"
     },
     {
@@ -88,7 +136,7 @@
       },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
-      "position": [544, 16],
+      "position": [768, 144],
       "name": "LLM Judge"
     },
     {
@@ -98,7 +146,7 @@
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [768, 16],
+      "position": [976, 144],
       "name": "Parse Judge"
     },
     {
@@ -107,7 +155,7 @@
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [992, 16],
+      "position": [1184, 144],
       "name": "Final Scorecard"
     }
   ],
