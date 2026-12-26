@@ -1,0 +1,146 @@
+{
+  "name": "RAG-Eval-Harness (Plug-and-Play)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Upload Golden Dataset",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "dataset",
+              "fieldType": "file",
+              "acceptFileTypes": ".json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [-576, 160],
+      "name": "Upload Golden Dataset"
+    },
+    {
+      "parameters": {
+        "operation": "fromJson",
+        "binaryPropertyName": "dataset",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [-352, 160],
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "jsCode": "const arr = Array.isArray($json.data) ? $json.data : Object.values($json);\nreturn arr.map(row => ({ json: row }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-128, 160],
+      "name": "Parse Dataset Rows"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [96, 160],
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/rag-eval",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $json.id, question: $json.question }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [320, 208],
+      "name": "Call RAG Endpoint"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $('Parse Dataset Rows').all()[$itemIndex].json;\nconst answer = String($json.answer || '').trim();\nconst lower = answer.toLowerCase();\nconst norm = s => String(s || '').toLowerCase().replace(/[\\s-]/g, '');\nconst normAnswer = norm(answer);\n\n// English + Hinglish + Hindi refusal phrases\nconst refusalPhrases = [\n  'not found', 'not in the', 'cannot find', 'no information',\n  'does not mention', 'not mentioned', 'not available', 'no record',\n  'nahi mili', 'nahi hai', 'uplabdh nahi', 'जानकारी नहीं', 'उपलब्ध नहीं'\n];\nconst didRefuse = refusalPhrases.some(p => lower.includes(p));\n\nlet keywordHits = 0;\nconst missingKeywords = [];\nif (!item.unanswerable && Array.isArray(item.expected_keywords) && item.expected_keywords.length > 0) {\n  for (const kw of item.expected_keywords) {\n    if (normAnswer.includes(norm(kw))) keywordHits++;\n    else missingKeywords.push(kw);\n  }\n}\n\nconst keywordRate = item.unanswerable\n  ? null\n  : item.expected_keywords.length > 0\n    ? +(keywordHits / item.expected_keywords.length).toFixed(2)\n    : 1;\n\nconst sources = Array.isArray(item.expected_sources)\n  ? item.expected_sources\n  : item.expected_source ? [item.expected_source] : [];\n\nconst citationPass = item.unanswerable\n  ? true\n  : sources.some(src => lower.includes(String(src).toLowerCase()));\n\nconst refusalPass = item.unanswerable ? didRefuse : !didRefuse;\n\nconst detPass = item.unanswerable\n  ? refusalPass\n  : (answer.length > 0 && keywordRate >= 0.8 && citationPass && refusalPass);\n\nreturn {\n  id: item.id,\n  category: item.category,\n  language: item.language,\n  question: item.question,\n  expected_sources: sources,\n  reference_facts: item.reference_facts || '',\n  unanswerable: item.unanswerable,\n  answer,\n  keyword_rate: keywordRate,\n  missing_keywords: missingKeywords,\n  citation_pass: citationPass,\n  refusal_pass: refusalPass,\n  det_pass: detPass,\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 16],
+      "name": "Deterministic Grader"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openRouterApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"openrouter/free\",\n  response_format: { type: \"json_object\" },\n  messages: [\n    {\n      role: \"system\",\n      content: \"You are a strict RAG evaluator. Compare the Answer against the Reference Facts. Return ONLY valid JSON with keys: correctness (0 or 1), grounded (0 or 1), reason (short 1-line string). If unanswerable is true, correctness=1 and grounded=1 ONLY if the answer clearly refuses instead of making up facts.\"\n    },\n    {\n      role: \"user\",\n      content: `Question: ${$json.question}\\nUnanswerable: ${$json.unanswerable}\\nReference Facts: ${$json.reference_facts}\\nAnswer: ${$json.answer}`\n    }\n  ]\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [544, 16],
+      "name": "LLM Judge"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const det = $('Deterministic Grader').item.json;\nconst raw = $json.choices?.[0]?.message?.content || '{}';\nlet judge = {};\ntry {\n  judge = JSON.parse(raw.replace(/```json|```/g, '').trim());\n} catch (e) {\n  judge = { correctness: null, grounded: null, reason: 'judge_parse_error' };\n}\n\nreturn {\n  ...det,\n  judge_correctness: judge.correctness,\n  judge_grounded: judge.grounded,\n  judge_reason: judge.reason || '',\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [768, 16],
+      "name": "Parse Judge"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nconst total = rows.length;\nconst answerable = rows.filter(r => !r.unanswerable);\nconst traps = rows.filter(r => r.unanswerable);\n\nconst pct = (num, den) => den ? `${Math.round((num / den) * 100)}%` : 'N/A';\n\nconst detPassCount = rows.filter(r => r.det_pass).length;\nconst citationCount = answerable.filter(r => r.citation_pass).length;\nconst refusalCount = traps.filter(r => r.refusal_pass).length;\nconst judgeCorr = rows.filter(r => r.judge_correctness === 1).length;\nconst judgeGrnd = rows.filter(r => r.judge_grounded === 1).length;\n\nreturn [{\n  json: {\n    summary: {\n      total_tests: total,\n      deterministic_pass_rate: pct(detPassCount, total),\n      citation_accuracy: pct(citationCount, answerable.length),\n      refusal_accuracy: pct(refusalCount, traps.length),\n      llm_judge_correctness: pct(judgeCorr, total),\n      llm_judge_groundedness: pct(judgeGrnd, total),\n      verdict: (detPassCount / total >= 0.75) ? 'PASS' : 'FAIL',\n    },\n    failed_cases: rows.filter(r => !r.det_pass || r.judge_correctness === 0).map(r => ({\n      id: r.id,\n      missing_keywords: r.missing_keywords,\n      citation_pass: r.citation_pass,\n      refusal_pass: r.refusal_pass,\n      judge_reason: r.judge_reason,\n    })),\n    results: rows,\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [992, 16],
+      "name": "Final Scorecard"
+    }
+  ],
+  "connections": {
+    "Upload Golden Dataset": {
+      "main": [[{ "node": "Extract from File", "type": "main", "index": 0 }]]
+    },
+    "Extract from File": {
+      "main": [[{ "node": "Parse Dataset Rows", "type": "main", "index": 0 }]]
+    },
+    "Parse Dataset Rows": {
+      "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]]
+    },
+    "Loop Over Items": {
+      "main": [
+        [{ "node": "Deterministic Grader", "type": "main", "index": 0 }],
+        [{ "node": "Call RAG Endpoint", "type": "main", "index": 0 }]
+      ]
+    },
+    "Call RAG Endpoint": {
+      "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]]
+    },
+    "Deterministic Grader": {
+      "main": [[{ "node": "LLM Judge", "type": "main", "index": 0 }]]
+    },
+    "LLM Judge": {
+      "main": [[{ "node": "Parse Judge", "type": "main", "index": 0 }]]
+    },
+    "Parse Judge": {
+      "main": [[{ "node": "Final Scorecard", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
